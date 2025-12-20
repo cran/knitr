@@ -227,6 +227,12 @@ knit = function(
 
   if (is.null(out_format())) auto_format(ext)
 
+  otel_active_span(
+    name = 'knitr processing',
+    label = get_knitr_concord('infile'),
+    attributes = make_knitr_attributes()
+  )
+
   params = NULL  # the params field from YAML
   if (out_format('markdown')) {
     if (child_mode()) {
@@ -250,6 +256,8 @@ knit = function(
 
   progress = opts_knit$get('progress')
   if (in.file && !quiet) message(ifelse(progress, '\n\n', ''), 'processing file: ', input)
+  on.exit(run_hook('after.knit'), add = TRUE)
+  run_hook('before.knit')
   res = process_file(text, output)
   res = one_string(knit_hooks$get('document')(res))
   if (tangle) res = c(params, res)
@@ -263,6 +271,12 @@ knit = function(
     concord_gen(input, output)
     if (!quiet) message('output file: ', output, ifelse(progress, '\n', ''))
   }
+
+  otel_active_span(
+    name = 'knitr output',
+    label = get_knitr_concord('outfile'),
+    attributes = make_knitr_attributes()
+  )
 
   output %n% res
 }
@@ -310,19 +324,15 @@ process_file = function(text, output) {
     knit_concord$set(block = i)
     error = NULL
     res[i] = xfun:::handle_error(
-      withCallingHandlers(
-        if (tangle) process_tangle(group) else process_group(group),
-        error = function(e) {
-          if (progress && is.function(pb$interrupt)) pb$interrupt()
-          if (xfun::pkg_available('rlang', '1.0.0')) {
-            if (is_R_CMD_build() || is_R_CMD_check()) {
-              cnd = tryCatch(rlang::entrace(e), error = identity)
-              error <<- format(cnd)
-            } else {
-              rlang::entrace(e)
-            }
+      with_options(
+        withCallingHandlers(
+          if (tangle) process_tangle(group) else process_group(group),
+          error = function(e) {
+            if (progress && is.function(pb$interrupt)) pb$interrupt()
+            if (is_R_CMD_build() || is_R_CMD_check()) error <<- format(e)
           }
-        }
+        ),
+        list(rlang_trace_top_env = knit_global())
       ),
       function(loc) {
         setwd(wd)
@@ -731,6 +741,10 @@ add_html_caption = function(options, code, id = NULL) {
 #' # after you define and register the above method, data frames will be printed
 #' # as tables in knitr, which is different with the default print() behavior
 knit_print = function(x, ...) {
+  if (getOption('knitr.in.progress', FALSE)) {
+    current_env = parent.frame()
+    local_options(list(rlang_trace_top_env = current_env))
+  }
   if (need_screenshot(x, ...)) {
     html_screenshot(x)
   } else {
