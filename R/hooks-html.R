@@ -22,13 +22,21 @@ hook_plot_html = function(x, options) {
   )
 }
 
+# the built-in animation hooks, which generate HTML (and are ignored for LaTeX
+# output); keyed by the character values allowed for the chunk option
+# animation.hook
+.animation_hooks = function() list(
+  ffmpeg = hook_ffmpeg_html, gifski = hook_gifski,
+  scianimator = hook_scianimator, r2swf = hook_r2swf
+)
+
 hook_animation = function(options) {
   if (is.function(fun <- options$animation.hook)) return(fun)
-  if (is.character(fun)) return(switch(
-    fun, ffmpeg = hook_ffmpeg_html, gifski = hook_gifski,
-    scianimator = hook_scianimator, r2swf = hook_r2swf,
-    stop2('Invalid value for the chunk option animation.hook: ', fun)
-  ))
+  if (is.character(fun)) {
+    if (is.null(hook <- .animation_hooks()[[fun]]))
+      stop2('Invalid value for the chunk option animation.hook: ', fun)
+    return(hook)
+  }
   if (is.function(fun <- opts_knit$get('animation.fun'))) return(fun)
   hook_ffmpeg_html
 }
@@ -63,7 +71,7 @@ hook_animation = function(options) {
   if (length(cap) == 0 || is.na(cap)) cap = ''
   if (alt) {
     alt = options$fig.alt %n% cap
-    return(if (escape) html_escape(alt) else alt)
+    return(if (escape) html_escape(strip_html(alt), attr = TRUE) else alt)
   }
   if (is_blank(cap)) return(cap)
   paste0(create_label(
@@ -93,13 +101,18 @@ hook_animation = function(options) {
 
 #' Hooks to create animations in HTML output
 #'
-#' \code{hook_ffmpeg_html()} uses FFmpeg to convert images to a video;
-#' \code{hook_gifski()} uses the \pkg{gifski} to convert images to a GIF
-#' animation; \code{hook_scianimator()} uses the JavaScript library SciAnimator
-#' to create animations; \code{hook_r2swf()} uses the \pkg{R2SWF} package.
+#' `hook_ffmpeg_html()` uses FFmpeg to convert images to a video;
+#' `hook_gifski()` uses the \pkg{gifski} to convert images to a GIF
+#' animation; `hook_scianimator()` uses the JavaScript library SciAnimator
+#' to create animations; `hook_r2swf()` uses the \pkg{R2SWF} package.
 #'
-#' These hooks are mainly for the package option \code{animation.fun}, e.g. you
-#' can set \code{opts_knit$set(animation.fun = hook_scianimator)}.
+#' These hooks are mainly for the package option `animation.fun`, e.g. you
+#' can set `opts_knit$set(animation.fun = hook_scianimator)`.
+#'
+#' Note that these hooks generate HTML code. For LaTeX output, you can set the
+#' chunk option `animation.hook` (or the package option
+#' `animation.fun`) to a function that generates LaTeX code; see
+#' [hook_plot_tex()].
 #' @inheritParams hook_plot_tex
 #' @rdname hook_animation
 #' @export
