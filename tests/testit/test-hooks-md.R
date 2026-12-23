@@ -3,7 +3,7 @@ library(testit)
 render_jekyll('prettify')
 options(prompt = '> ', continue = '+ ')
 
-# see http://stackoverflow.com/q/18992260/559676 for the bug
+# see https://stackoverflow.com/q/18992260/559676 for the bug
 assert('the source hook pastes source code into one character string', {
   (knit_hooks$get('source')(c('1+1', '2-2'), opts_chunk$get()) %==%
     "\n\n<pre><code class=\"prettyprint \">1+1\n2-2</code></pre>\n\n")
@@ -110,6 +110,19 @@ assert("captioned figures in a multi-figure chunk are separated by a blank line 
   (hook_plot_md_pandoc(x, fig(1, 1, cap)) %==% sprintf("![%s](1.png)", cap))
   # figures without a caption are left inline (Pandoc keeps them as inline images)
   (hook_plot_md_pandoc(x, fig(1, 2)) %==% "![](1.png)")
+  # a default caption (no fig.cap, as in plain knit()) does not count
+  (hook_plot_md_base(x, fig(1, 2)) %==% "![](1.png)")
+  # fig.sep overrides the blank line (fig.sep = '' restores the old output)
+  o = fig(1, 2, cap)
+  o$fig.sep = ''
+  (hook_plot_md_pandoc(x, o) %==% sprintf("![%s](1.png)", cap))
+  o$fig.sep = '\n'
+  (hook_plot_md_pandoc(x, o) %==% sprintf("![%s](1.png)\n", cap))
+  # fig.sep also applies to figures without a caption
+  o = fig(1, 2)
+  o$fig.sep = '\n\n'
+  (hook_plot_md_pandoc(x, o) %==% "![](1.png)\n\n")
+  (hook_plot_md_base(x, o) %==% "![](1.png)\n\n")
 })
 
 assert('empty alt text is preserved and NA alt is discarded', {

@@ -57,6 +57,18 @@ if (!has_error({png(); dev.off()})) {
     dev.off()
     TRUE
   })
+
+  # with multiple devices, the recording device is the first one (#1323) so its
+  # measurement-affecting dev.args are applied, instead of silently falling back
+  # to the default pdf device (the device name of png is platform-dependent,
+  # e.g. 'quartz_off_screen' on macOS, so we only check it is not the pdf fallback)
+  assert('chunk_device() records with the first of multiple devices (#1323)', {
+    chunk_device(opts_chunk$merge(list(
+      dev = c('png', 'pdf'), dev.args = list(png = list(pointsize = 8))
+    )))
+    (names(dev.cur()) != 'pdf')
+    dev.off()
+  })
 }
 
 if (requireNamespace("ragg", quietly = TRUE) &&
@@ -201,6 +213,41 @@ assert('include_graphics() converts absolute paths relative to the output dir', 
   (has_error(include_graphics(file.path(img_dir, 'nope.png'), error = TRUE)))
 })
 
+assert('include_graphics(copy = TRUE) copies images into the figure dir (#1513)', {
+  owd = getwd(); on.exit(setwd(owd), add = TRUE)
+  # an image in a temporary location outside the document directory
+  src = tempfile(fileext = '.png')
+  grDevices::png(src); plot(1); dev.off()
+  td = tempfile(); dir.create(td); setwd(td)
+  # reference the path via a variable instead of embedding it in the code, so
+  # that backslashes in a Windows temp path are not treated as string escapes
+  rmd = c('```{r figA}', 'include_graphics(src, copy = TRUE)', '```')
+  out = knit(text = rmd, quiet = TRUE)
+  # the copy lives in the chunk's figure dir, named after the chunk label, and
+  # is what the image tag references (not the original temp path)
+  (file.exists('figure/figA-1.png'))
+  (grepl('src="figure/figA-1.png"', out))
+})
+
+if (loadable('png')) assert('raster_dpi_width() computes a width for non-HTML/LaTeX output too (#2385)', {
+  f = tempfile(fileext = '.png')
+  grDevices::png(f, width = 384, height = 288); plot(1); dev.off()
+  op = opts_knit$get(c('rmarkdown.pandoc.to', 'out.format'))
+  on.exit(opts_knit$set(op), add = TRUE)
+
+  # 384px at 96 dpi -> 96px in HTML (bare pixel value)
+  opts_knit$set(rmarkdown.pandoc.to = 'html', out.format = 'markdown')
+  (raster_dpi_width(f, 96) %==% 384)
+  # LaTeX uses a physical width in inches
+  opts_knit$set(rmarkdown.pandoc.to = 'latex', out.format = 'latex')
+  (raster_dpi_width(f, 192) %==% '2in')
+  # other Pandoc formats (e.g. Word) also get inches, not NULL (#2385)
+  opts_knit$set(rmarkdown.pandoc.to = 'docx', out.format = 'markdown')
+  (raster_dpi_width(f, 192) %==% '2in')
+
+  unlink(f)
+})
+
 with_par = function(expr, ...) {
   # set par
   op = graphics::par(...)
@@ -235,4 +282,17 @@ assert("par2 correctly handles specific pars", {
   # Does not work - something else is changing plt when setting everything
   # old = par("plt")
   # (with_par(par("plt") %==% old, plt = old / 2))
+})
+
+# include_url() iframes honor the chunk option out.height (falling back to the
+# height= passed to include_url()), consistent with out.width (#1998)
+assert('sew.knit_embed_url honors out.height, then include_url height (#1998)', {
+  embed = knitr::include_url('https://example.org', height = '800px')
+  iframe = function(opts) sew(embed, opts_chunk$merge(opts))
+  # out.height wins when set
+  (grepl('height="600px"', iframe(list(out.height = '600px'))))
+  # otherwise the include_url() height is used
+  (grepl('height="800px"', iframe(list(out.height = NULL))))
+  # out.width is honored the same way
+  (grepl('width="50%"', iframe(list(out.width = '50%'))))
 })

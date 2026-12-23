@@ -27,15 +27,8 @@ split_file = function(lines, set.preamble = TRUE, patterns = knit_patterns$get()
       return(if (block) '' else g) # only need to remove chunks to get pure preamble
     }
     if (block) {
-      n = length(g)
-      # remove the optional chunk footer
-      if (n >= 2 && grepl(chunk.end, g[n])) g = g[-n]
-      # remove the optional prefix % in code in Rtex mode
-      g = strip_block(g, patterns$chunk.code)
-      params.src = if (group_pattern(chunk.begin)) {
-        extract_params_src(chunk.begin, g[1])
-      } else ''
-      parse_block(g[-1], g[1], params.src, markdown_mode)
+      p = strip_chunk_group(g, chunk.begin, chunk.end, patterns$chunk.code)
+      parse_block(p$code, p$header, p$params.src, markdown_mode)
     } else parse_inline(g, patterns)
   })
 }
@@ -48,6 +41,17 @@ divide_chunks = function(x, begin, end, md = TRUE) {
 
 extract_params_src = function(chunk.begin, line) {
   trimws(gsub(chunk.begin, '\\1', line))
+}
+
+# trim a code chunk group (as returned by divide_chunks()) into its header,
+# body, and header options source: drop the optional chunk footer, strip the
+# optional code prefix (e.g. the leading % in Rtex), and extract params.src
+strip_chunk_group = function(g, begin, end, code.prefix = NULL) {
+  n = length(g)
+  if (n >= 2 && grepl(end, g[n])) g = g[-n]  # remove the optional chunk footer
+  g = strip_block(g, code.prefix)  # remove the optional code prefix (e.g. % in Rtex)
+  params.src = if (group_pattern(begin)) extract_params_src(begin, g[1]) else ''
+  list(header = g[1], code = g[-1], params.src = params.src)
 }
 
 #' The code manager to manage code in all chunks
@@ -79,6 +83,21 @@ strip_block = function(x, prefix = NULL) {
 # an object to store chunk dependencies; dep_list$get() is of the form list(foo
 # = c('chunk', 'labels', 'that', 'depend', 'on', 'chunk', 'foo'))
 dep_list = new_defaults()
+
+# the transitive closure of chunks that `label` depends on (its ancestors);
+# dep_list maps a chunk to its dependents, so we invert it here. This lets the
+# cache hash of a chunk fold in the code of the chunks it depends on, so that a
+# dependency's change invalidates the cache even if the dependency is not cached.
+dep_ancestors = function(label, deps = dep_list$get()) {
+  seen = character(); todo = label
+  while (length(todo)) {
+    l = todo[1L]; todo = todo[-1L]
+    parents = names(deps)[vapply(deps, function(x) l %in% x, logical(1))]
+    parents = setdiff(parents, c(seen, label))
+    seen = c(seen, parents); todo = c(todo, parents)
+  }
+  seen
+}
 
 # separate params and R code in code chunks
 parse_block = function(code, header, params.src, markdown_mode = out_format('markdown')) {
@@ -133,7 +152,11 @@ parse_block = function(code, header, params.src, markdown_mode = out_format('mar
       )
     }
     code = as.character(code)
-    knit_code$set(setNames(list(structure(code, chunk_opts = params)), label))
+    # also stash the raw `#|` option lines so hook_purl() can reproduce them in
+    # the tangled script (it has no access to the parsed block's params.chunk)
+    knit_code$set(setNames(list(
+      structure(code, chunk_opts = params, chunk_src = parts$src)
+    ), label))
   }
 
   # store dependencies
@@ -153,7 +176,13 @@ parse_block = function(code, header, params.src, markdown_mode = out_format('mar
     params$original.params.src = params.src
     params$chunk.echo = isTRUE(params[['echo']])
     params$yaml.code = parts$src
-    attr(params, 'quarto_options') = c('original.params.src', 'chunk.echo', 'yaml.code')
+    # the raw chunk body as written in the document, so that Quarto can echo the
+    # original content (e.g. for `echo: fenced`) even when the `code` or `file`
+    # option later replaces the body via get_code() (#2239)
+    params$original.code = parts$code
+    attr(params, 'quarto_options') = c(
+      'original.params.src', 'chunk.echo', 'yaml.code', 'original.code'
+    )
     # alias 'warning' explicitly set in chunk metadata to the 'message' option
     if (!is.null(parts$options[['warning']])) {
       params$message = parts$options[['warning']]
@@ -269,6 +298,13 @@ print_inline = function(x) {
 #' dashes before the chunk label) in the script; (2) Manually specify the
 #' labels, starting and ending positions of code chunks in the script.
 #'
+#' Alternatively, the external file can be a \pkg{knitr} source document (e.g.,
+#' an R Markdown `.Rmd` or R Sweave `.Rnw` file) instead of an R script. In this
+#' case (detected automatically from the file extension or content, when
+#' `labels` is not specified), the code chunks in the document are read in and
+#' keyed by their chunk labels; chunks without a label are given an automatic
+#' label. Text and inline code outside code chunks are ignored.
+#'
 #' The second approach will be used only when `labels` is not `NULL`.
 #' For this approach, if `from` is `NULL`, the starting position is 1;
 #' if `to` is `NULL`, each of its element takes the next element of
@@ -282,7 +318,8 @@ print_inline = function(x) {
 #' supposed to be unique so that the numeric positions returned from
 #' `grep()` will be of the same length of `from`/`to`. Note
 #' `labels` always has to match the length of `from` and `to`.
-#' @param path Path to the R script.
+#' @param path Path to the R script, or a \pkg{knitr} source document such as an
+#'   `.Rmd` or `.Rnw` file.
 #' @param lines Character vector of lines of code. By default, this is read from
 #'   `path`.
 #' @param labels Character vector of chunk labels (default `NULL`).
@@ -306,20 +343,27 @@ print_inline = function(x) {
 #' @examples ## put this in foo.R and read_chunk('foo.R')
 #'
 #' ## ---- my-label ----
-#' 1+1
-#' lm(y~x, data=data.frame(x=1:10,y=rnorm(10)))
+#' 1 + 1
+#' lm(y ~ x, data = data.frame(x = 1:10, y = rnorm(10)))
 #'
 #' ## later you can use <<my-label>>= to reference this chunk
 #'
 #' ## the 2nd approach
-#' code = c("#@@a", '1+1', "#@@b", "#@@a", 'rnorm(10)', "#@@b")
-#' read_chunk(lines = code, labels = 'foo') # put all code into one chunk named foo
-#' read_chunk(lines = code, labels = 'foo', from = 2, to = 2) # line 2 into chunk foo
-#' read_chunk(lines = code, labels = c('foo', 'bar'), from = c(1, 4), to = c(3, 6))
+#' code = c("#@@a", "1+1", "#@@b", "#@@a", "rnorm(10)", "#@@b")
+#' read_chunk(lines = code, labels = "foo")  # put all code into one chunk
+#' read_chunk(lines = code, labels = "foo", from = 2, to = 2)  # line 2
+#' read_chunk(
+#'   lines = code, labels = c("foo", "bar"), from = c(1, 4), to = c(3, 6)
+#' )
 #' # automatically figure out 'to'
-#' read_chunk(lines = code, labels = c('foo', 'bar'), from = c(1, 4))
-#' read_chunk(lines = code, labels = c('foo', 'bar'), from = "^#@@a", to = "^#@@b")
-#' read_chunk(lines = code, labels = c('foo', 'bar'), from = "^#@@a", to = "^#@@b", from.offset = 1, to.offset = -1)
+#' read_chunk(lines = code, labels = c("foo", "bar"), from = c(1, 4))
+#' read_chunk(
+#'   lines = code, labels = c("foo", "bar"), from = "^#@@a", to = "^#@@b"
+#' )
+#' read_chunk(
+#'   lines = code, labels = c("foo", "bar"),
+#'   from = "^#@@a", to = "^#@@b", from.offset = 1, to.offset = -1
+#' )
 #'
 #' ## later you can use, e.g., <<foo>>=
 #' knitr::knit_code$get() # use this to check chunks in the current session
@@ -330,6 +374,14 @@ read_chunk = function(
 ) {
   if (!length(lines)) {
     warning('code is empty')
+    return(invisible())
+  }
+  # if the source is a knitr document (e.g., .Rmd or .Rnw) instead of an R
+  # script, extract its code chunks by chunk label (#2041)
+  if (is.null(labels) && length(
+    code <- chunks_from_doc(lines, if (!missing(path)) path)
+  )) {
+    knit_code$set(code)
     return(invisible())
   }
   lab = .sep.label
@@ -371,6 +423,42 @@ read_demo = function(topic, package = NULL, ...) {
   read_chunk(paths[sans_ext(basename(paths)) == topic], ...)
 }
 
+# extract code chunks (as a named list, keyed by chunk label) from a knitr
+# source document such as .Rmd or .Rnw; return NULL if the input does not look
+# like a knitr document (so read_chunk() can fall back to R-script parsing)
+chunks_from_doc = function(lines, path = NULL) {
+  ext = if (length(path)) file_ext(path)
+  type = if (length(ext)) detect_pattern(lines, ext) else detect_pattern(lines)
+  if (is.null(type)) return()
+  pat = all_patterns[[type]]
+  begin = pat$chunk.begin; end = pat$chunk.end
+  if (is.null(begin) || is.null(end)) return()
+
+  md = type %in% c('md', 'typst')
+  groups = divide_chunks(lines, begin, end, md = md)
+  code = list()
+  for (g in groups) {
+    if (!grepl(begin, g[1])) next  # a text (non-code) group
+    p = strip_chunk_group(g, begin, end, pat$chunk.code)
+    # parse the engine and header options (e.g. ```{r label, echo=FALSE})
+    params.src = p$params.src; engine = 'r'
+    if (md) {
+      engine = get_chunk_engine(params.src)
+      params.src = get_chunk_params(params.src)
+    }
+    params.src = clean_empty_params(params.src)
+    params = tryCatch(xfun::csv_options(params.src), error = function(e) list())
+    # separate any in-body options (e.g. YAML `#| label: foo`) from the code
+    parts = partition_chunk(engine, p$code)
+    label = merge_list(params, parts$options)$label
+    body = strip_white(parts$code)
+    if (!length(body)) next
+    if (is.null(label) || !nzchar(label)) label = unnamed_chunk()
+    code[[label]] = as.character(body)
+  }
+  code
+}
+
 # convert patterns to numeric indices in a character vector
 pattern_index = function(pattern, text) {
   if (length(pattern) == 1L) {
@@ -406,21 +494,69 @@ strip_white = function(x, test_strip = is_blank) {
 }
 
 # (recursively) parse chunk references inside a chunk
-parse_chunk = function(x, rc = knit_patterns$get('ref.chunk')) {
+parse_chunk = function(x, rc = knit_patterns$get('ref.chunk'), parents = character()) {
   if (length(x) == 0L) return(x)
   x = c(x)  # drop attributes of code (e.g. chunk_opts)
-  if (!group_pattern(rc) || length(idx <- grep(rc, x)) == 0) return(x)
+  if (!group_pattern(rc)) return(x)
 
-  labels = sub(rc, '\\1', x[idx])
   code = knit_code$get()
-  i = labels %in% names(code)
-  idx = idx[i]; code = code[labels[i]]
-  indent = gsub('^(\\s*).*', '\\1', x[idx])
-  code = mapply(indent_block, code, indent, SIMPLIFY = FALSE, USE.NAMES = FALSE)
 
-  x = as.list(x)
-  x[idx] = lapply(code, function(z) parse_chunk(z, rc))
-  unlist(x, use.names = FALSE)
+  # first expand references that occupy a whole line, e.g. `  <<foo>>`; these may
+  # bring in multi-line chunks and their indentation is preserved
+  if (length(idx <- grep(rc, x))) {
+    labels = sub(rc, '\\1', x[idx])
+    i = labels %in% names(code) & !labels %in% parents
+    idx = idx[i]; labels = labels[i]; block = code[labels]
+    indent = gsub('^(\\s*).*', '\\1', x[idx])
+    block = mapply(indent_block, block, indent, SIMPLIFY = FALSE, USE.NAMES = FALSE)
+    x = as.list(x)
+    x[idx] = Map(function(z, label) parse_chunk(z, rc, c(parents, label)), block, labels)
+    x = unlist(x, use.names = FALSE)
+  }
+
+  # then expand references embedded in a line together with other code, e.g.
+  # `mtcars %>% <<foo>>` (#2034); a multi-line chunk is spliced into the line
+  unlist(lapply(x, fill_inline_ref, rc = rc, code = code, parents = parents), use.names = FALSE)
+}
+
+# expand chunk references `<<label>>` that appear in a line together with other
+# code (references occupying a whole line are handled separately in
+# parse_chunk()); returns a character vector that may be longer than one line
+# when a referenced chunk spans multiple lines
+fill_inline_ref = function(x, rc, code, parents) {
+  loc = gregexpr('<<[^<>\n]+>>', x)[[1]]
+  if (loc[1L] == -1L) return(x)
+  len = attr(loc, 'match.length')
+  # split the line into alternating literal text and reference pieces
+  pieces = list(); pos = 1L
+  for (k in seq_along(loc)) {
+    s = loc[k]; e = s + len[k] - 1L
+    if (s > pos) pieces = c(pieces, list(substr(x, pos, s - 1L)))
+    label = substr(x, s + 2L, e - 2L)
+    z = code[[label]]  # chunk code for this label (or NULL)
+    # keep unknown or circular references verbatim
+    pieces = c(pieces, list(if (length(z) == 0L || label %in% parents) {
+      substr(x, s, e)
+    } else parse_chunk(z, rc, c(parents, label))))
+    pos = e + 1L
+  }
+  if (pos <= nchar(x)) pieces = c(pieces, list(substr(x, pos, nchar(x))))
+  out = paste_lines(pieces)
+  # indent continuation lines to the leading whitespace of the host line
+  if (length(out) > 1L && nzchar(indent <- gsub('^(\\s*).*', '\\1', x)))
+    out[-1L] = paste0(indent, out[-1L])
+  out
+}
+
+# concatenate character vectors "horizontally": the last line of one piece is
+# joined with the first line of the next (so multi-line pieces splice in place)
+paste_lines = function(pieces) {
+  Reduce(function(a, b) {
+    if (length(a) == 0L) return(b)
+    if (length(b) == 0L) return(a)
+    n = length(a)
+    c(a[-n], paste0(a[n], b[1L]), b[-1L])
+  }, pieces)
 }
 
 # split text lines into groups of code and text chunks
@@ -514,12 +650,13 @@ match_chunk_end = function(pattern, line, i, b, lines) {
 #'   such as `ref.label` or `code`.
 #' @return A character vector.
 #' @export
-#' @examples # the examples below are meaningless unless you put them in a knitr document
+#' @examples # the examples below are meaningless unless you put them in a
+#' # knitr document
 #' all_labels()
-#' all_labels(engine == 'Rcpp')
-#' all_labels(echo == FALSE && results != 'hide')
+#' all_labels(engine == "Rcpp")
+#' all_labels(echo == FALSE && results != "hide")
 #' # or separate the two conditions
-#' all_labels(echo == FALSE, results != 'hide')
+#' all_labels(echo == FALSE, results != "hide")
 all_labels = function(...) {
   cond = as.list(match.call())[-1]
   code = knit_code$get()
@@ -567,7 +704,9 @@ all_rcpp_labels = function(...) all_labels(expression(engine == 'Rcpp'), ...)
 #' @return A character string marked up using the inline R code syntax.
 #' @export
 #' @examples library(knitr)
-#' inline_expr('1+1', 'rnw'); inline_expr('1+1', 'html'); inline_expr('1+1', 'md')
+#' inline_expr("1+1", "rnw")
+#' inline_expr("1+1", "html")
+#' inline_expr("1+1", "md")
 inline_expr = function(code, syntax) {
   if (!is.character(code) || length(code) != 1)
     stop('The inline code must be a character string')
@@ -601,7 +740,9 @@ inline_expr = function(code, syntax) {
 #'   `output = identity` to overwrite the input file).
 #' @param type This determines how the in-body options will be formatted.
 #'   `"mutiline"` (the default, except for \file{qmd} documents, for which
-#'   the default is `"yaml"`) will write each chunk option on a separate
+#'   the default is `"yaml"`; the extension of `output` takes precedence over
+#'   that of `input`, e.g., converting an `.Rmd` to a `.qmd`) will write each
+#'   chunk option on a separate
 #'   line. Long chunk option values will be wrapped onto several lines, and you
 #'   can use `width = 0` to keep one line per option only. `"wrap"`
 #'   will wrap all chunk options together using
@@ -645,7 +786,7 @@ inline_expr = function(code, syntax) {
 #' ````
 #' \item Passing options key value pairs in-chunk using YAML syntax. Values are no
 #' more R expression but valid YAML syntax. This corresponds to
-#' `convert_chunk_header(type = "yaml")` (not implement yet).
+#' `convert_chunk_header(type = "yaml")`.
 #'
 #' ````
 #' ```{r}
@@ -655,20 +796,26 @@ inline_expr = function(code, syntax) {
 #' ````
 #' }
 #' @examples
-#' knitr_example = function(...) system.file('examples', ..., package = 'knitr')
+#' knitr_example = function(...) system.file("examples", ..., package = "knitr")
 #' # Convert a document for multiline type
-#' convert_chunk_header(knitr_example('knitr-minimal.Rmd'))
+#' convert_chunk_header(knitr_example("knitr-minimal.Rmd"))
 #' # Convert a document for wrap type
-#' convert_chunk_header(knitr_example('knitr-minimal.Rmd'), type = "wrap")
+#' convert_chunk_header(knitr_example("knitr-minimal.Rmd"), type = "wrap")
 #' # Reduce default wrapping width
-#' convert_chunk_header(knitr_example('knitr-minimal.Rmd'), type = "wrap", width = 0.6 * getOption('width'))
+#' convert_chunk_header(
+#'   knitr_example("knitr-minimal.Rmd"), type = "wrap",
+#'   width = 0.6 * getOption("width")
+#' )
 #' \dontrun{
 #' # Explicitly name the output
-#' convert_chunk_header('test.Rmd', output = 'test2.Rmd')
+#' convert_chunk_header("test.Rmd", output = "test2.Rmd")
 #' # Overwrite the input
-#' convert_chunk_header('test.Rmd', output = identity)
+#' convert_chunk_header("test.Rmd", output = identity)
 #' # Use a custom function to name the output
-#' convert_chunk_header('test.Rmd', output = \(f) sprintf('%s-new.%s', xfun::sans_ext(f), xfun::file_ext(f)))
+#' convert_chunk_header(
+#'   "test.Rmd",
+#'   output = \(f) sprintf("%s-new.%s", xfun::sans_ext(f), xfun::file_ext(f))
+#' )
 #' }
 #' @export
 convert_chunk_header = function(
@@ -679,7 +826,11 @@ convert_chunk_header = function(
   # extract fenced header information
   text = xfun::read_utf8(input)
   ext  = xfun::file_ext(input)
-  if (missing(type) && ext == 'qmd') type = 'yaml'  # default to yaml for Quarto
+  # resolve the output path early so its extension can inform the default type;
+  # the output extension takes precedence over the input's (e.g. Rmd -> qmd)
+  if (is.function(output)) output = output(input)
+  ext2 = xfun::file_ext(if (is.character(output)) output else input)
+  if (missing(type) && ext2 == 'qmd') type = 'yaml'  # default to yaml for Quarto
   type = match.arg(type)
   pattern = detect_pattern(text, ext)
   # no code chunk in brew file
@@ -766,8 +917,7 @@ convert_chunk_header = function(
   }
 
   if (is.null(output)) return(new_text)
-  # otherwise write to file
-  if (is.function(output)) output = output(input)
+  # otherwise write to file (output was already resolved to a path above)
   xfun::write_utf8(new_text, output)
   invisible(output)
 }

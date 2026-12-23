@@ -16,6 +16,7 @@ kable(
   label = NULL,
   format.args = list(),
   escape = TRUE,
+  na = getOption("knitr.kable.NA"),
   ...
 )
 
@@ -65,6 +66,11 @@ to format table values, e.g. \code{list(big.mark = ',')}.}
 LaTeX tables. When \code{escape = FALSE}, you have to make sure that
 special characters will not trigger syntax errors in LaTeX or HTML.}
 
+\item{na}{The character string to display for missing values (\code{NA}) in the
+table. This is the per-call equivalent of the global option
+\code{knitr.kable.NA}, which it defaults to (so \code{NA}s are shown as \code{NA} unless
+the option is set), e.g. \code{na = ''} to hide \code{NA} values in a single table.}
+
 \item{...}{Other arguments (see Examples and References).}
 }
 \value{
@@ -83,10 +89,15 @@ values directly instead of data objects (see examples below).
 Missing values (\code{NA}) in the table are displayed as \code{NA} by
 default. If you want to display them with other characters, you can set the
 option \code{knitr.kable.NA}, e.g. \code{options(knitr.kable.NA = '')} to
-hide \code{NA} values.
+hide \code{NA} values, or use the \code{na} argument to do this for a single table.
 
 You can set the option \code{knitr.kable.max_rows} to limit the number of
 rows to show in the table, e.g., \code{options(knitr.kable.max_rows = 30)}.
+
+By default, leading and trailing white spaces in table cells are trimmed. To
+preserve them (e.g. to align numbers with a monospace font in the Markdown
+source), set the option \code{knitr.kable.keep.whitespace} to \code{TRUE}, e.g.,
+\code{options(knitr.kable.keep.whitespace = TRUE)}.
 }
 \note{
 When using \code{kable()} as a \emph{top-level} expression, you do not
@@ -94,9 +105,85 @@ need to explicitly \code{print()} it due to R's automatic implicit
 printing. When it is wrapped inside other expressions (such as a
 \code{for} loop), you must explicitly \code{print(kable(...))}.
 }
+\section{Arguments for the \code{latex} format}{
+
+\describe{
+\item{\code{booktabs}}{(\code{FALSE}) Whether to use the \pkg{booktabs} package
+style, i.e., generate \verb{\\toprule}, \verb{\\midrule}, and \verb{\\bottomrule}
+rules (and no vertical lines) instead of \verb{\\hline}.}
+\item{\code{longtable}}{(\code{FALSE}) Whether to use the \pkg{longtable} package to
+generate a table that may span multiple pages. This is a shortcut for
+\code{tabular = 'longtable'}.}
+\item{\code{tabular}}{The name of the LaTeX tabular environment, e.g.,
+\code{'tabular'} (the default), \code{'longtable'}, \code{'tabularx'}, or
+\code{'xltabular'}.}
+\item{\code{valign}}{The vertical alignment of the table specified in the
+optional (or, for \code{tabularx}/\code{xltabular}, the mandatory) argument of
+the tabular environment, e.g., \code{'[t]'}. Only applied when a \code{caption}
+is present or \code{valign} is explicitly provided.}
+\item{\code{position}}{The floating position of the \code{table} environment,
+e.g., \code{'h'}, \code{'!htbp'}. Only used when the table is wrapped in a
+\code{table} environment (i.e., when there is a caption).}
+\item{\code{centering}}{(\code{TRUE}) Whether to center the table with
+\verb{\\centering} (only takes effect when a \code{caption} is present).}
+\item{\code{vline}}{The vertical line separator between columns in the tabular
+preamble (defaults to \code{''} for \code{booktabs = TRUE}, otherwise \code{'|'}).
+Can be set globally via the option \code{knitr.table.vline}.}
+\item{\code{toprule}, \code{midrule}, \code{bottomrule}}{The horizontal rules at the
+top of the table, after the header row, and at the bottom of the table,
+respectively. They default to \verb{\\toprule}/\verb{\\midrule}/\verb{\\bottomrule}
+for \code{booktabs = TRUE}, otherwise \verb{\\hline}. Each can also be set
+globally via the options \code{knitr.table.toprule},
+\code{knitr.table.midrule}, and \code{knitr.table.bottomrule}.}
+\item{\code{linesep}}{The separator(s) between rows in the table body. By
+default, an empty separator is used and (for \code{booktabs = TRUE}) an
+\verb{\\addlinespace} is inserted after every 5 rows; for \code{booktabs = FALSE}, \verb{\\hline} is used between all rows. Provide a character vector
+to control the separators (it is recycled over the body rows).}
+\item{\code{caption.short}}{A short caption for the table, used in the List of
+Tables (the optional argument of \verb{\\caption[]\{\}}).}
+\item{\code{caption.pos}}{The position of the caption relative to the table,
+either \code{'top'} (the default) or \code{'bottom'}. It only applies to tables
+wrapped in a floating \code{table} environment (i.e., not \code{longtable} or
+\code{xltabular}, which always place the caption at the top). The default can
+be set globally via \code{options(knitr.table.caption.pos = 'bottom')}.}
+\item{\code{table.envir}}{The LaTeX environment that wraps the tabular
+environment, e.g., \code{'table'} (the default when a caption is present) or
+\code{'table*'}.}
+\item{\code{numeric.math}}{Whether to typeset numeric columns in math mode,
+which improves rendering of minus signs, infinite values, and scientific
+notation. The default can be set globally via
+\code{options(knitr.table.numeric.math = TRUE)}.}
+}
+}
+
+\section{Arguments for the \code{html} format}{
+
+\describe{
+\item{\code{table.attr}}{A character string of attributes for the \verb{<table>}
+tag, e.g., \code{'class="table" id="mytable"'}. Can be set globally via the
+option \code{knitr.table.html.attr}.}
+}
+Column headers are always given the \code{scope="col"} attribute for
+accessibility. In addition, if the option \code{knitr.table.html.row.header} is
+set to \code{TRUE}, the row-name cells (i.e., the first column when row names are
+included) are marked up as row headers with \verb{<th scope="row">} instead of
+\verb{<td>}. This is off by default because \verb{<th>} cells may be rendered
+differently from \verb{<td>} (e.g., in bold) and could affect existing styles.
+}
+
+\section{Arguments for the \code{pipe}, \code{simple}, \code{rst}, \code{jira}, and \code{org} formats}{
+
+\describe{
+\item{\code{padding}}{(\code{1}) The number of spaces used to pad table cells. Set
+\code{padding = 0} for no inner padding. Not used by the \code{rst} format.}
+\item{\code{caption.label}}{The prefix printed before the caption. It defaults
+to \code{'Table:'} for the \code{pipe} format and \code{'#+CAPTION:'} for the
+\code{org} format.}
+}
+}
+
 \examples{
-d1 = head(iris)
-d2 = head(mtcars)
+d1 = head(iris); d2 = head(mtcars)
 # pipe tables by default
 kable(d1)
 kable(d2[, 1:5])
@@ -115,7 +202,7 @@ kable(matrix(1000, ncol = 5), format = "latex", digits = 2, longtable = TRUE)
 # change LaTeX default table environment
 kable(d1, format = "latex", caption = "My table", table.envir = "table*")
 # add some table attributes
-kable(d1, format = "html", table.attr = "id=\"mytable\"")
+kable(d1, format = "html", table.attr = 'id="mytable"')
 # reST output
 kable(d2, format = "rst")
 # no row names
@@ -123,17 +210,20 @@ kable(d2, format = "rst", row.names = FALSE)
 # Pandoc simple tables
 kable(d2, format = "simple", caption = "Title of the table")
 # format numbers using , as decimal point, and ' as thousands separator
-x = as.data.frame(matrix(rnorm(60, 1e+06, 10000), 10))
+x = as.data.frame(matrix(rnorm(60, 1e6, 1e4), 10))
 kable(x, format.args = list(decimal.mark = ",", big.mark = "'"))
 # save the value
 x = kable(d2, format = "html")
 cat(x, sep = "\n")
-# can also set options(knitr.table.format = 'html') so that the output is HTML
+# can also set options(knitr.table.format = 'html') so that the output is
+# HTML
 
-# multiple tables via either kable(list(x1, x2)) or kables(list(kable(x1),
-# kable(x2)))
+# multiple tables via either kable(list(x1, x2)) or
+# kables(list(kable(x1), kable(x2)))
 kable(list(d1, d2), caption = "A tale of two tables")
-kables(list(kable(d1, align = "l"), kable(d2)), caption = "A tale of two tables")
+kables(
+  list(kable(d1, align = "l"), kable(d2)), caption = "A tale of two tables"
+)
 }
 \references{
 See

@@ -3,19 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
-<meta name="generator" content="litedown 0.11.3">
+<meta name="generator" content="litedown 1.1.1">
 <title>Not An Introduction to knitr</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xiee/utils@1.14.69/css/default.min.css">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.18.4/dist/katex.min.css">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xiee/utils@1.14.69/css/prism-xcode.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xiee/utils@1.18.1/css/default.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xiee/utils@1.18.1/css/prism-xcode.min.css">
 </head>
 <body>
-<div class="frontmatter">
+<header class="frontmatter">
 <div class="title"><h1>Not An Introduction to knitr</h1></div>
 <div class="author"><h2>Yihui Xie</h2></div>
-<div class="date"><h3>2026-09-05</h3></div>
-</div>
-<div class="body">
+<div class="date"><h3>2026-12-21</h3></div>
+</header>
+<main>
+<article class="">
 <p>The <strong>knitr</strong> package is an alternative tool to Sweave based on a different
 design with more features. This document is not an introduction, but only serves
 as a placeholder to guide you to the real manuals, which are available on the
@@ -28,9 +29,9 @@ and knitr” for this package, too.</p>
 <pre><code class="language-r">options(digits = 4)
 rnorm(20)
 </code></pre>
-<pre><code>#&gt;  [1]  1.0362 -2.1393 -0.1816  1.8472  0.7833 -1.4270  2.4287  0.4748  1.8223
-#&gt; [10] -0.2965  0.5717  1.1474  0.5671  0.8176 -0.8424  1.1289  0.4271 -0.6813
-#&gt; [19]  3.0578 -0.5815
+<pre><code>#&gt;  [1]  0.8299  1.4111  0.7671 -0.7638  0.2376 -1.1607  1.0711  1.4722 -0.1150
+#&gt; [10]  0.7037 -1.1034 -1.2400 -0.6165 -1.5947 -0.8923  0.9129  0.8685 -0.2177
+#&gt; [19]  2.9360 -0.2416
 </code></pre>
 <pre><code class="language-r">fit = lm(dist ~ speed, data = cars)
 b = coef(fit)
@@ -77,7 +78,7 @@ A scatterplot with a regression line.</p>
 <h2 id="sec:references">References</h2>
 <p>Xie Y (2026).
 <em>knitr: A General-Purpose Package for Dynamic Report Generation in R</em>.
-R package version 1.52, <a href="https://yihui.org/knitr/">https://yihui.org/knitr/</a>. 
+R package version 1.53, <a href="https://yihui.org/knitr/">https://yihui.org/knitr/</a>. 
 </p>
 <p>Xie Y (2015).
 <em>Dynamic Documents with R and knitr</em>, 2nd edition.
@@ -90,10 +91,11 @@ In Stodden V, Leisch F, Peng RD (eds.), <em>Implementing Reproducible Computatio
 Chapman and Hall/CRC.
 ISBN 978-1466561595. 
 </p>
-</div>
-<script src="https://cdn.jsdelivr.net/combine/npm/katex@0.18.4/dist/katex.min.js,npm/katex@0.18.4/dist/contrib/auto-render.min.js" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/@xiee/utils@1.14.69/js/render-katex.min.js" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/plugins/autoloader/prism-autoloader.min.js" defer></script>
+
+</article>
+</main>
+<script src="https://cdn.jsdelivr.net/combine/npm/katex@0.19.1/dist/katex.min.js,npm/katex@0.19.1/dist/contrib/auto-render.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/@xiee/utils@1.18.1/js/render-katex.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/@xiee/utils@1.18.1/js/prism-lite.min.js" defer></script>
 </body>
 </html>

@@ -34,7 +34,7 @@ call_block = function(block) {
   params2 = NULL
   for (lab in params$opts.label) {
     # referenced chunk options (if any) override template options
-    params3 = merge_list(opts_template$get(lab), attr(knit_code$get(lab), 'chunk_opts'))
+    params3 = merge_list(opts_template$get(lab), local_chunk_opts(lab))
     params2 = merge_list(params2, params3)
   }
   if (length(params2)) {
@@ -53,19 +53,15 @@ call_block = function(block) {
   if (opts_knit$get('progress')) print_block(block)
 
   if (!isFALSE(params$ref.chunk))
-    params[['code']] = parse_chunk(params[['code']]) # parse sub-chunk references
+    params[['code']] = parse_chunk(params[['code']], parents = label)
 
-  ohooks = opts_hooks$get()
-  for (opt in names(ohooks)) {
-    hook = ohooks[[opt]]
-    if (!is.function(hook)) {
-      warning("The option hook '", opt, "' should be a function")
-      next
-    }
-    if (!is.null(params[[opt]])) params = as.strict_list(hook(params))
-    if (!is.list(params))
-      stop("The option hook '", opt, "' should return a list of chunk options")
-  }
+  params0 = params  # remember options before opts_hooks so we can detect changes
+  params = run_opts_hooks(params)
+  # options changed by opts_hooks are the user's final word: record them so that
+  # they take precedence over any later internal changes an engine makes to the
+  # same options before they reach the 'chunk' hook (#2488)
+  changed = Filter(function(o) !identical(params[[o]], params0[[o]]), union(names(params0), names(params)))
+  attr(params, 'opts_hooks_changed') = changed
 
   params = fix_options(params)  # for compatibility
 
@@ -89,6 +85,10 @@ call_block = function(block) {
     if (params$engine == 'R' && isFALSE(params$cache.comments)) {
       content[['code']] = parse_only(content[['code']])
     }
+    # fold in the code of chunks this chunk depends on, so that a dependency's
+    # change invalidates this cache even when the dependency itself is uncached
+    if (length(anc <- dep_ancestors(label)))
+      content[['.deps']] = knit_code$get(sort(anc))
     hash = paste(valid_path(params$cache.path, label), digest(content), sep = '_')
     params$hash = hash
     if (cache$exists(hash, params$cache.lazy) &&
@@ -102,8 +102,7 @@ call_block = function(block) {
     }
     if (params$engine == 'R')
       cache$library(params$cache.path, save = FALSE) # load packages
-  } else if (label %in% names(dep_list$get()) && !isFALSE(opts_knit$get('warn.uncached.dep')))
-    warning2('code chunks must not depend on the uncached chunk "', label, '"')
+  }
 
   params$params.src = block$params.src
   opts_current$restore(params)  # save current options
@@ -137,6 +136,33 @@ set_code = function(label, code) {
   knit_code$set(setNames(list(code), label))
 }
 
+# the raw per-chunk (local) options as written in the chunk header (or the `#|`
+# lines), i.e. before merging with the global options; these are stashed on the
+# code object in knit_code by the parser. With `name`, return that single option
+# (NULL if unset), otherwise the whole list.
+local_chunk_opts = function(label, name) {
+  opts = attr(knit_code$get(label), 'chunk_opts')
+  if (missing(name)) opts else opts[[name]]
+}
+
+# the sentinel comment used to mask lines that should be echoed but not evaluated
+# (when `eval` is a numeric vector); it makes evaluate() skip these lines, and is
+# stripped from the echoed source afterwards so no comment marker leaks (#2129)
+mask.eval = '#<knitr>'
+
+# remove the mask.eval sentinel (added at the beginning of each masked line,
+# including continuation lines) from the source elements of an evaluate() result
+strip_mask = function(res) {
+  # mask.eval contains no regex metacharacters, so it is safe to use in a pattern;
+  # the sentinel is added at the start of the string and after each newline
+  rx = paste0('(^|\n)', mask.eval, ' ')
+  for (i in seq_along(res)) {
+    if (evaluate::is.source(res[[i]]))
+      res[[i]]$src = gsub(rx, '\\1', res[[i]]$src)
+  }
+  res
+}
+
 # options that should affect cache when cache level = 1,2
 cache1.opts = c('code', 'eval', 'cache', 'cache.path', 'cache.globals', 'message', 'warning', 'error')
 # more options affecting cache level 2
@@ -163,6 +189,16 @@ block_exec = function(options) {
     options$yaml.code = NULL
   }
   output = in_input_dir(engine(options))
+  # the engine may have modified the chunk options (e.g. set results = 'asis');
+  # recover them (attached by engine_output()) so the 'chunk' hook sees the same
+  # options as the 'output' hook (#2333). However, options that opts_hooks
+  # explicitly set are the user's final word and must not be silently overridden
+  # by the engine's internal changes, so re-apply them on top (#2488)
+  if (is.list(opts <- attr(output, 'chunk_opts'))) {
+    keep = attr(options, 'opts_hooks_changed')
+    opts[keep] = options[keep]
+    options = opts
+  }
   if (is.list(output)) output = unlist(output)
   res.after = run_hooks(before = FALSE, options)
   output = paste(c(res.before, output, res.after), collapse = '')
@@ -196,6 +232,8 @@ eng_r = function(options) {
   # eval chunks (in an empty envir if cache)
   env = knit_global()
   obj.before = ls(globalenv(), all.names = TRUE)  # global objects before chunk
+
+  reset_fig_alt()  # clear alt text collected from plots in the previous chunk
 
   keep = options$fig.keep
   keep.idx = NULL
@@ -253,12 +291,29 @@ eng_r = function(options) {
     # group source code into syntactically complete expressions
     if (isFALSE(options$tidy)) code = sapply(xfun::split_source(code), one_string)
     iss = seq_along(code)
-    code = comment_out(code, '##', setdiff(iss, iss[ev]), newline = FALSE)
+    # mask the lines that should not be evaluated with a sentinel comment so that
+    # evaluate() skips them; the sentinel is stripped from the echoed source below
+    code = comment_out(code, mask.eval, setdiff(iss, iss[ev]), newline = FALSE)
   }
   # guess plot file type if it is NULL
   if (keep != 'none') options$fig.ext = dev2ext(options)
 
+  # assemble the evaluate() arguments once. The local and routed paths differ
+  # only in where the code runs
+  ev_args = list(
+    keep_warning = if (is.numeric(options$warning)) TRUE else options$warning,
+    keep_message = if (is.numeric(options$message)) TRUE else options$message,
+    stop_on_error = if (is.numeric(options$error)) options$error else {
+      if (options$error && options$include) 0L else 2L
+    },
+    # log each expression to stderr as it runs, so long-running or failing code
+    # can be traced in remote/batch contexts where the output is not visible yet
+    log_echo = isTRUE(options$log.echo)
+  )
+  compute = options$compute
   cache.exists = cache$exists(options$hash, options$cache.lazy)
+  # the local path below calls the hook variable, so a user-customized
+  # `evaluate` hook stays live locally
   evaluate = knit_hooks$get('evaluate')
   # record the currently opened devices so we can detect if the chunk opens new
   # ones (e.g., via dev.new()), which knitr cannot capture (#2355)
@@ -268,23 +323,34 @@ eng_r = function(options) {
     as.source(code)
   } else if (cache.exists && isFALSE(options$cache.rebuild)) {
     cache$output(options$hash, 'list')
-  } else in_input_dir(
-    evaluate(
+  } else if (is.null(compute)) in_input_dir(do.call(
+    'evaluate', c(list(
       code, envir = env, new_device = FALSE,
-      keep_warning = if (is.numeric(options$warning)) TRUE else options$warning,
-      keep_message = if (is.numeric(options$message)) TRUE else options$message,
-      stop_on_error = if (is.numeric(options$error)) options$error else {
-        if (options$error && options$include) 0L else 2L
-      },
       output_handler = knit_handlers(options$render, options)
+    ), ev_args), envir = environment()
+  )) else {
+    # routed chunk: delegate evaluation to the registered executor, which calls
+    # eng_r_remote() in another process and returns its result bundle
+    ex = getOption('compute.executor')
+    if (!is.function(ex)) stop2(
+      "the 'compute' chunk option requires a registered executor; set one with ",
+      "options(compute.executor = ...), for example an executor provided by mirai"
     )
-  )
+    out = ex(eng_r_remote, code, ev_args, options, profile = compute)
+    # alt text was collected on the worker and is merged into options$fig.alt below
+    .knitEnv$fig.alt = out$fig.alt
+    out$res
+  }
   # warn if the chunk opened extra devices that knitr cannot record plots from
   if (length(setdiff(dev.list(), dev.before))) warning2(
     "The chunk '", options$label, "' opened new graphics device(s) ",
     "(e.g., via dev.new()), from which knitr cannot capture plots. ",
     "Please remove the code that opens new devices such as dev.new()."
   )
+
+  # strip the sentinel comment from the masked (echoed but not evaluated) lines so
+  # that they are shown as the original code without any comment marker (#2129)
+  if (is.numeric(ev)) res = strip_mask(res)
 
   if (options$cache %in% 1:2 && (!cache.exists || isTRUE(options$cache.rebuild))) {
     # make a copy for cache=1,2; when cache=2, we do not really need plots
@@ -295,6 +361,10 @@ eng_r = function(options) {
   if (!isFALSE(ev))
     for (o in opts_knit$get('eval.after'))
       options[o] = list(eval_lang(options[[o]], env))
+
+  # use alt text from plots (e.g. ggplot2::labs(alt=)) as the default fig.alt
+  if (!isFALSE(ev) && length(.knitEnv$fig.alt))
+    options['fig.alt'] = list(merge_fig_alt(options[['fig.alt']], .knitEnv$fig.alt))
 
   # remove some components according options
   if (isFALSE(echo)) {
@@ -373,6 +443,37 @@ eng_r = function(options) {
   if (options$include) output else if (is.null(s <- options$indent)) '' else s
 }
 
+# Runs in the executing process: builds the output handler from the local knitr
+# (and rlang, if installed there), records plots on a device sized to the
+# chunk's fig.dim, and returns the evaluate() result together with the alt text
+# collected by record_fig_alt().
+eng_r_remote = function(code, ev_args, options) {
+  reset_fig_alt()
+  dv = record_device(options)
+  on.exit(dev.off(dv), add = TRUE)
+  res = do.call(evaluate::evaluate, c(list(
+    code, envir = globalenv(), new_device = FALSE,
+    output_handler = knit_handlers(options$render, options)
+  ), ev_args))
+  list(res = res, fig.alt = .knitEnv$fig.alt)
+}
+
+# open a headless device to record plots at the chunk's physical size, like
+# chunk_device() does on the host, so that size-dependent measurements (e.g.
+# text metrics) are taken at fig.dim and do not rescale when the host replays
+# the recorded plots; mirrors the device evaluate() would choose (ragg if
+# available, else a null pdf)
+record_device = function(options) {
+  width = options$fig.width[1L]; height = options$fig.height[1L]
+  if (loadable('ragg')) {
+    ragg::agg_record(width = width, height = height, units = 'in', res = options$dpi[1L])
+  } else {
+    pdf_null(width, height)
+  }
+  dev.control(displaylist = 'enable')
+  dev.cur()
+}
+
 block_cache = function(options, output, objects) {
   hash = options$hash
   outname = cache_output_name(hash)
@@ -399,7 +500,11 @@ cache_globals = function(option, code) {
 chunk_device = function(options, record = TRUE, tmp = tempfile()) {
   width = options$fig.width[1L]
   height = options$fig.height[1L]
-  dev = fallback_dev(options$dev)
+  # only one recording device is opened; when multiple output devices are
+  # requested, use the first one so that its measurement-affecting arguments
+  # (e.g. pointsize) are applied to the recorded plot, instead of silently
+  # falling back to the default pdf device with default arguments (#1323)
+  dev = fallback_dev(options$dev[1L])
   dev.args = options$dev.args
   dpi = options$dpi
 
@@ -603,8 +708,49 @@ inline_exec = function(
   str_replace(input, block$location, ans)
 }
 
+# run all registered option hooks on a set of chunk options; a hook is applied
+# only if the option it is named after is present (not NULL)
+run_opts_hooks = function(options) {
+  for (opt in names(ohooks <- opts_hooks$get())) {
+    hook = ohooks[[opt]]
+    if (!is.function(hook)) {
+      warning("The option hook '", opt, "' should be a function")
+      next
+    }
+    if (!is.null(options[[opt]])) options = as.strict_list(hook(options))
+    if (!is.list(options))
+      stop("The option hook '", opt, "' should return a list of chunk options")
+  }
+  options
+}
+
 process_tangle = function(x) {
   if (inherits(x, 'block')) tangle_block(x) else tangle_inline(x)
+}
+
+# file extension for a language whose engine name differs from the conventional
+# extension; for other languages the engine name is used as the extension
+tangle_exts = c(python = 'py', ruby = 'rb', perl = 'pl', bash = 'sh', haskell = 'hs')
+
+# the engine of the first code chunk if it is not R (NULL means tangle R code)
+detect_tangle_lang = function(text) {
+  # the engine name is only encoded in the chunk header in markdown and Typst
+  # documents; for other formats (e.g. Rnw) the first token is the chunk label,
+  # not an engine, so those documents always tangle R code
+  if (!out_format(c('markdown', 'typst'))) return()
+  pat = knit_patterns$get('chunk.begin')
+  if (!length(pat) || is.null(pat)) return()
+  if (!length(i <- grep(pat, text, perl = TRUE))) return()
+  lang = tolower(get_chunk_engine(sub(pat, '\\1', text[i[1]], perl = TRUE)))
+  if (lang != 'r') lang
+}
+
+tangle_lang_ext = function(lang) if (is.na(e <- tangle_exts[lang])) lang else unname(e)
+
+# the comment character(s) for a language (a length-1 line-comment prefix, or a
+# length-2 c(open, close) pair for block comments); fall back to '#' if unknown
+tangle_lang_comment = function(lang) {
+  xfun:::comment_chars[[lang]] %n% '#'
 }
 
 tangle_block = function(x) {
@@ -614,8 +760,17 @@ tangle_block = function(x) {
       params[['purl']] = FALSE  # if any of these options cannot be determined, don't purl
     }
   }
+  # option hooks may set options like purl based on other options, e.g. label (#1903)
+  params = run_opts_hooks(params)
   if (isFALSE(params$purl)) return('')
   label = params$label; ev = params$eval
+  # when tangling to a non-R language, keep chunks of that language as-is and
+  # drop chunks of any other language, so the script is directly runnable
+  if (!is.null(lang <- .knitEnv$tangle.lang)) {
+    if (tolower(params$engine) != lang) return('')
+    code = parse_chunk(knit_code$get(label), parents = label)
+    return(label_code_lang(code, x, tangle_lang_comment(lang)))
+  }
   if (params$engine != 'R') return(
     one_string(comment_out(knit_code$get(label), params$comment, newline = FALSE))
   )
@@ -624,18 +779,51 @@ tangle_block = function(x) {
     one_string(unlist(cmds))
   } else knit_code$get(label)
   # read external code if exists
-  if (!isFALSE(ev) && length(code) && any(grepl('read_chunk\\(.+\\)', code))) {
-    eval(parse_only(unlist(str_extract(code, 'read_chunk\\(([^)]+)\\)'))))
+  if (!isFALSE(ev) && length(code) && any(grepl('read_chunk', code))) {
+    eval_read_chunk(code)
   }
-  code = parse_chunk(code)
-  code = tangle_mask(code, ev, x$params$error)
+  code = parse_chunk(code, parents = label)
+  code = tangle_mask(code, ev, x$params$error, x$params$comment)
   if (opts_knit$get('documentation') == 0L) return(one_string(code))
   # e.g. when documentation 1 or 2 with purl()
   label_code(code, x)
 }
 
-tangle_mask = function(code, eval, error) {
-  if (isFALSE(eval)) code = comment_out(code, '#', newline = FALSE)
+# find and evaluate read_chunk() calls in a code chunk so that purl() can bring
+# in externally referenced code. We parse the code and walk the syntax tree
+# instead of matching read_chunk\(...\) as a string, because the latter breaks on
+# parentheses inside string arguments, matches functions like fake_read_chunk(),
+# and matches commented-out code (#1753).
+eval_read_chunk = function(code) {
+  exprs = tryCatch(parse_only(code), error = function(e) NULL)
+  if (is.null(exprs)) return()
+  calls = list()
+  is_read_chunk = function(f) {
+    if (is.name(f)) return(as.character(f) == 'read_chunk')
+    # namespaced call knitr::read_chunk() / knitr:::read_chunk()
+    if (is.call(f) && is.name(f[[1]]) && as.character(f[[1]]) %in% c('::', ':::'))
+      return(as.character(f[[3]]) == 'read_chunk')
+    FALSE
+  }
+  find_calls = function(e) {
+    if (is.call(e)) {
+      if (is_read_chunk(e[[1]])) calls[[length(calls) + 1]] <<- e
+      for (i in seq_along(e)) find_calls(e[[i]])
+    }
+  }
+  for (e in exprs) find_calls(e)
+  for (cl in calls) eval(cl)
+}
+
+tangle_mask = function(code, eval, error, comment = NULL) {
+  # whether to comment out the code in the tangled script: if the `comment`
+  # option is explicitly provided, it expresses the user's intention and is
+  # always respected (an empty string or NA keeps code uncommented, #2425;
+  # a prefix like '#' comments it out even when eval = TRUE, #1352); otherwise
+  # eval = FALSE code is commented out with '#' by default
+  # comment_out() leaves the code untouched when the prefix is empty (or NA)
+  prefix = if (is.null(comment)) if (isFALSE(eval)) '#' else '' else comment
+  code = comment_out(code, prefix, newline = FALSE)
   if (isTRUE(error)) code = c('try({', code, '})')
   code
 }
@@ -668,6 +856,18 @@ label_code = function(code, options) {
     '----'
   )
   one_string(c(comments, options$params.chunk, code, ''))
+}
+
+# like label_code() but marks the chunk header as a #%% code cell (recognized by
+# some editors) using the language's comment character(s); char is a length-1
+# line-comment prefix or a length-2 c(open, close) pair for block comments
+label_code_lang = function(code, options, char = '#') {
+  if (opts_knit$get('documentation') == 0L) return(one_string(c(code, '')))
+  # drop the engine="lang" that parse_block() appended to params.src
+  src = gsub('\\s*,?\\s*engine\\s*=\\s*"[^"]*"', '', options$params.src)
+  header = paste0(char[1], '%% ', src, ' ', strrep('-', max(4L, 60L - nchar(src))))
+  if (length(char) > 1) header = paste0(header, ' ', char[2])
+  one_string(c(header, code, ''))
 }
 
 as.source = function(code) {

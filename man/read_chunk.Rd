@@ -19,7 +19,8 @@ read_chunk(
 read_demo(topic, package = NULL, ...)
 }
 \arguments{
-\item{path}{Path to the R script.}
+\item{path}{Path to the R script, or a \pkg{knitr} source document such as an
+\code{.Rmd} or \code{.Rnw} file.}
 
 \item{lines}{Character vector of lines of code. By default, this is read from
 \code{path}.}
@@ -56,6 +57,13 @@ Use a special separator of the from \verb{## ---- chunk-label} (at least four
 dashes before the chunk label) in the script; (2) Manually specify the
 labels, starting and ending positions of code chunks in the script.
 
+Alternatively, the external file can be a \pkg{knitr} source document (e.g.,
+an R Markdown \code{.Rmd} or R Sweave \code{.Rnw} file) instead of an R script. In this
+case (detected automatically from the file extension or content, when
+\code{labels} is not specified), the code chunks in the document are read in and
+keyed by their chunk labels; chunks without a label are given an automatic
+label. Text and inline code outside code chunks are ignored.
+
 The second approach will be used only when \code{labels} is not \code{NULL}.
 For this approach, if \code{from} is \code{NULL}, the starting position is 1;
 if \code{to} is \code{NULL}, each of its element takes the next element of
@@ -87,18 +95,24 @@ lm(y ~ x, data = data.frame(x = 1:10, y = rnorm(10)))
 
 ## the 2nd approach
 code = c("#@a", "1+1", "#@b", "#@a", "rnorm(10)", "#@b")
-read_chunk(lines = code, labels = "foo")  # put all code into one chunk named foo
-read_chunk(lines = code, labels = "foo", from = 2, to = 2)  # line 2 into chunk foo
-read_chunk(lines = code, labels = c("foo", "bar"), from = c(1, 4), to = c(3, 6))
+read_chunk(lines = code, labels = "foo")  # put all code into one chunk
+read_chunk(lines = code, labels = "foo", from = 2, to = 2)  # line 2
+read_chunk(
+  lines = code, labels = c("foo", "bar"), from = c(1, 4), to = c(3, 6)
+)
 # automatically figure out 'to'
 read_chunk(lines = code, labels = c("foo", "bar"), from = c(1, 4))
-read_chunk(lines = code, labels = c("foo", "bar"), from = "^#@a", to = "^#@b")
-read_chunk(lines = code, labels = c("foo", "bar"), from = "^#@a", to = "^#@b",
-    from.offset = 1, to.offset = -1)
+read_chunk(
+  lines = code, labels = c("foo", "bar"), from = "^#@a", to = "^#@b"
+)
+read_chunk(
+  lines = code, labels = c("foo", "bar"),
+  from = "^#@a", to = "^#@b", from.offset = 1, to.offset = -1
+)
 
 ## later you can use, e.g., <<foo>>=
-knitr::knit_code$get()  # use this to check chunks in the current session
-knitr::knit_code$restore()  # clean up the session
+knitr::knit_code$get() # use this to check chunks in the current session
+knitr::knit_code$restore() # clean up the session
 }
 \references{
 \url{https://yihui.org/knitr/demo/externalization/}

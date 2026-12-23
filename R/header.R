@@ -51,7 +51,7 @@ insert_header_latex = function(doc, b) {
   if (length(i) >= 1L) {
     # it is safer to add usepackage{upquote} before begin{document} than after
     # documentclass{article} because it must appear after usepackage{fontenc};
-    # see this weird problem: http://stackoverflow.com/q/12448507/559676
+    # see this weird problem: https://stackoverflow.com/q/12448507/559676
     p = '(?<!%)(\\s*)(\\\\begin\\{document\\})'
     if (!out_format('listings') && length(j <- grep(p, doc, perl = TRUE))) {
       j = j[1]
@@ -121,8 +121,8 @@ insert_header_html = function(doc, b) {
 #'   they do not make sense in the context of HTML.
 #' @return The header vector in `opts_knit` is set.
 #' @export
-#' @examples set_header(tikz = '\\usepackage{tikz}')
-#' opts_knit$get('header')
+#' @examples set_header(tikz = "\\usepackage{tikz}")
+#' opts_knit$get("header")
 set_header = function(...) {
   opts_knit$set(header = merge_list(opts_knit$get('header'), c(...)))
 }

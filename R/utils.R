@@ -240,6 +240,43 @@ format_sci = function(x, ...) {
   vapply(x, format_sci_one, character(1L), ..., USE.NAMES = FALSE)
 }
 
+# wrap a character vector of formatted numbers in LaTeX math mode;
+# x is already stringified (e.g. by format_args()), so we parse structure from strings
+latex_num = function(x, times = getOption('knitr.inline.times', '\\times ')) {
+  brace_comma = function(s) gsub(',', '{,}', s, fixed = TRUE)
+  math = function(s) paste0('\\(', s, '\\)')
+
+  # scientific notation: capture base, sign of exponent, and exponent digits;
+  # zero-exponent (e.g. "0e+00") is treated as plain zero below
+  sci_pat  = "^ *([+-]?[0-9.,]+)e[+]?(-?)0*([1-9][0-9]*) *$"
+  zero_sci = grepl("^ *[+-]?[0-9.,]+e[+]?0+ *$", x)
+  is_sci   = grepl(sci_pat, x)
+  is_inf   = x %in% c("Inf", "-Inf")
+  is_plain = !is_sci & !is_inf & !zero_sci & grepl("^ *[0-9., +-]+ *$", x)
+
+  out = x  # non-numeric (NA, NaN, ...) pass through unchanged
+
+  out[x == "Inf"]  = math("\\infty")
+  out[x == "-Inf"] = math("-\\infty")
+  out[zero_sci] = math("0")
+  out[is_plain] = math(brace_comma(x[is_plain]))
+
+  if (any(is_sci)) {
+    m = regmatches(x[is_sci], regexec(sci_pat, x[is_sci]))
+    out[is_sci] = vapply(m, function(parts) {
+      base = brace_comma(parts[2])
+      exp  = paste0(parts[3], parts[4])
+      if (base %in% c('1', '-1')) {
+        math(sprintf('%s10^{%s}', if (base == '-1') '-' else '', exp))
+      } else {
+        math(sprintf('%s%s10^{%s}', base, times, exp))
+      }
+    }, character(1))
+  }
+
+  out
+}
+
 # is tikz device without externalization?
 is_tikz_dev = function(options) {
   'tikz' %in% options$dev && !options$external
@@ -397,12 +434,12 @@ fix_options = function(options) {
 #' # check for output formats type
 #' knitr::is_latex_output()
 #' knitr::is_html_output()
-#' knitr::is_html_output(excludes = c('markdown', 'epub'))
+#' knitr::is_html_output(excludes = c("markdown", "epub"))
 #' # Get current formats
 #' knitr::pandoc_from()
 #' knitr::pandoc_to()
 #' # Test if current output format is 'docx'
-#' knitr::pandoc_to('docx')
+#' knitr::pandoc_to("docx")
 is_latex_output = function() {
   out_format(c('latex', 'sweave', 'listings')) || pandoc_to(c('latex', 'beamer'))
 }
@@ -440,6 +477,32 @@ pandoc_to = function(fmt, exact = FALSE) {
 pandoc_from = function(exact = FALSE) {
   # rmarkdown's input format, obtained from a package option set by rmarkdown
   fmt_name(opts_knit$get('rmarkdown.pandoc.from'), exact) %n% 'markdown'
+}
+
+#' Get or check the active Quarto profile
+#'
+#' When a document is rendered by Quarto, the active
+#' [profile](https://quarto.org/docs/projects/profiles.html) names are stored in
+#' the environment variable \env{QUARTO_PROFILE} (multiple profiles are separated
+#' by commas). This function reads that variable so that you can make chunk
+#' output conditional on the profile, e.g., set the chunk option `eval` or
+#' `include` to `quarto_profile('production')`.
+#' @param profile An optional character vector of profile names to check against
+#'   the active profiles. If not provided, the active profile names are returned.
+#' @return If `profile` is not provided, a character vector of the active profile
+#'   names (or an empty vector when no profile is active). Otherwise, a logical
+#'   value indicating whether any of the given names is among the active
+#'   profiles.
+#' @export
+#' @examples
+#' # the active profiles
+#' knitr::quarto_profile()
+#' # whether the 'production' profile is active
+#' knitr::quarto_profile("production")
+quarto_profile = function(profile) {
+  active = Sys.getenv('QUARTO_PROFILE')
+  active = if (active == '') character() else trimws(strsplit(active, ',')[[1]])
+  if (missing(profile)) active else any(profile %in% active)
 }
 
 # pandoc format name: if not exact, return base name (remove extensions), e.g.,
@@ -517,8 +580,10 @@ pandoc_fragment = function(text, to = pandoc_to(), from = pandoc_from()) {
 #'   For example, \file{a b/c.d-} will be sanitized to \file{a_b/c_d-}. This
 #'   makes the filenames safe to LaTeX.
 #' @export
-#' @examples fig_path('.pdf', options = list(fig.path='figure/abc-', label='first-plot'))
-#' fig_path('.png', list(fig.path='foo-', label='bar'), 1:10)
+#' @examples fig_path(
+#'   ".pdf", options = list(fig.path = "figure/abc-", label = "first-plot")
+#' )
+#' fig_path(".png", list(fig.path = "foo-", label = "bar"), 1:10)
 fig_path = function(suffix = '', options = opts_current$get(), number) {
   suffix = sub('^([^.])', '.\\1', suffix)
   if (missing(number)) number = options$fig.cur %n% 1L
@@ -562,10 +627,10 @@ sanitize_fn = function(path, warn = TRUE) {
 #' @return A character vector of filenames.
 #' @export
 #' @examples library(knitr)
-#' fig_chunk('foo', 'png')
-#' fig_chunk('foo', 'pdf')
-#' fig_chunk('foo', 'svg', 2)  # the second plot of the chunk foo
-#' fig_chunk('foo', 'png', 1:5)  # if the chunk foo produced 5 plots
+#' fig_chunk("foo", "png")
+#' fig_chunk("foo", "pdf")
+#' fig_chunk("foo", "svg", 2)  # the second plot of the chunk foo
+#' fig_chunk("foo", "png", 1:5)  # if the chunk foo produced 5 plots
 fig_chunk = function(label, ext = '', number, fig.path = opts_chunk$get('fig.path')) {
   fig_path(ext, list(fig.path = fig.path, label = label), number)
 }
@@ -729,8 +794,9 @@ is_utf8 = function(x) {
 #' @note Currently it does not wrap blockquotes or lists (ordered or unordered).
 #'   This feature may or may not be added in the future.
 #' @export
-#' @examples wrap_rmd(text = c('```', '1+1', '```', '- a list item', '> a quote', '',
-#' paste(rep('this is a normal paragraph', 5), collapse = ' ')))
+#' @examples wrap_rmd(
+#'   text = c("```", "1+1", "```", "- a list item", "> a quote", "",
+#'     paste(rep("this is a normal paragraph", 5), collapse = " ")))
 wrap_rmd = function(file, width = 80, text = NULL, backup) {
   x = if (is.null(text)) read_utf8(file) else split_lines(text)
   x = strip_white(x)  # strip blank lines in the beginning and end
@@ -837,6 +903,10 @@ current_input = function(dir = FALSE) {
   input = knit_concord$get('infile')
   outwd = opts_knit$get('output.dir')
   if (is.null(input)) return()
+  # Quarto knits an intermediate *.rmarkdown file generated from *.qmd; report
+  # the original *.qmd name, which is what users expect (#2384)
+  if (!is.null(opts_knit$get('quarto.version')) && grepl('[.]rmarkdown$', input))
+    input = with_ext(input, 'qmd')
   if (dir) {
     if (is.null(outwd)) {
       warning('Cannot determine the directory of the input document')
@@ -854,11 +924,14 @@ rlang_entrace_handler = NULL
 # change the value handler in evaluate default handlers
 knit_handlers = function(fun, options) {
   if (!is.function(fun)) fun = function(x, ...) {
+    record_fig_alt(x)  # collect the plot's own alt text for the default fig.alt
     res = withVisible(knit_print(x, ...))
     # indicate the htmlwidget result with a special class so we can attach
     # the figure caption to it later in sew.knit_asis
     if (inherits(x, 'htmlwidget'))
       class(res$value) = c(class(res$value), 'knit_asis_htmlwidget')
+    if (inherits(x, c('shiny.tag', 'shiny.tag.list')))
+      class(res$value) = c(class(res$value), 'knit_asis_shiny_tag')
     if (res$visible) res$value else invisible(res$value)
   }
   if (length(formals(fun)) < 2)
@@ -978,12 +1051,18 @@ restore_raw_output = function(text, chunks, markers = raw_markers) {
 #'   restored `text`.
 #' @export
 #' @examples library(knitr)
-#' out = c('*hello*', raw_output('<special>content</special> *protect* me!'), '*world*')
+#' out = c(
+#'   "*hello*",
+#'   raw_output("<special>content</special> *protect* me!"),
+#'   "*world*"
+#' )
 #' pre = extract_raw_output(out)
 #' str(pre)
-#' pre$value = gsub('[*]([^*]+)[*]', '<em>\\1</em>', pre$value)  # think this as Pandoc conversion
+#' # think this as Pandoc conversion
+#' pre$value = gsub("[*]([^*]+)[*]", "<em>\\1</em>", pre$value)
 #' pre$value
-#' # raw output was protected from the conversion (e.g. *protect* was not converted)
+#' # raw output was protected from the conversion
+#' # (e.g. *protect* was not converted)
 #' restore_raw_output(pre$value, pre$chunks)
 raw_output = function(x, markers = raw_markers, ...) {
   asis_output(paste(c(markers[1], x, markers[2]), collapse = ''), ...)
@@ -1004,7 +1083,7 @@ raw_output = function(x, markers = raw_markers, ...) {
 #' @param ... Arguments to be passed to [asis_output()].
 #' @export
 #' @examples
-#' knitr::raw_latex('\\emph{some text}')
+#' knitr::raw_latex("\\emph{some text}")
 raw_block = function(x, type = 'latex', ...) {
   if (!rmarkdown::pandoc_available('2.0.0')) warning('raw_block() requires Pandoc >= 2.0.0')
   x = fenced_block(x, attr = paste0('=', type))
@@ -1063,9 +1142,10 @@ quote_vec = function(x, sep = '; ') paste0(sprintf('"%s"', x), collapse = sep)
 #' @author Wush Wu and Yihui Xie
 #' @export
 #' @references <https://en.wikipedia.org/wiki/Data_URI_scheme>
-#' @examples uri = image_uri(file.path(R.home('doc'), 'html', 'logo.jpg'))
-#' if (interactive()) {cat(sprintf('<img src="%s" />', uri), file = 'logo.html')
-#' browseURL('logo.html') # you can check its HTML source
+#' @examples uri = image_uri(file.path(R.home("doc"), "html", "logo.jpg"))
+#' if (interactive()) {
+#'   cat(sprintf('<img src="%s" />', uri), file = "logo.html")
+#'   browseURL("logo.html")  # you can check its HTML source
 #' }
 image_uri = function(f) xfun::base64_uri(f)
 

@@ -30,6 +30,23 @@
 #' @param precious Whether to preserve intermediate files (e.g., `.Rmd`
 #'   files when `format` is `"Rmd"`). The default is `FALSE` if
 #'   `knit` is `TRUE` and the input is a file.
+#' @param engine The default language engine for the code chunks, e.g., `'r'` or
+#'   `'python'`. This is useful for spinning a script written in another
+#'   language (e.g., a Python `.py` file) so that all chunks use that engine
+#'   (via the chunk fence, e.g. \verb{```\{python\}}) without setting
+#'   `#+ engine=...` on every chunk. It only applies to the Markdown output
+#'   formats (`Rmd` and `qmd`). By default, the engine is guessed from the input
+#'   file's extension (e.g., `.py` implies `'python'`, and other extensions
+#'   imply `'r'`). A chunk that sets its own `engine` option overrides this
+#'   default.
+#' @param roxygen Whether to preserve \pkg{roxygen2} documentation blocks as
+#'   code instead of converting them to prose. By default, all lines matching
+#'   `doc` (e.g. `#'`) become documentation text, which mangles \pkg{roxygen2}
+#'   comments (e.g. `#' @param` would lose its meaning). When `roxygen = TRUE`,
+#'   a block of consecutive `#'` lines that contains a roxygen tag (a line of
+#'   the form `#' @tag`) is kept verbatim inside the code chunk, so that the
+#'   script remains valid \pkg{roxygen2} input; `#'` blocks without any tag are
+#'   still treated as documentation.
 #' @author Yihui Xie, with the original idea from Richard FitzJohn (who named it
 #'   as `sowsear()` which meant to make a silk purse out of a sow's ear)
 #' @return If `text` is `NULL`, the path of the final output document,
@@ -52,15 +69,16 @@ spin = function(
   hair, knit = TRUE, report = TRUE, text = NULL, envir = parent.frame(),
   format = c('Rmd', 'Rnw', 'Rhtml', 'Rtex', 'Rrst', 'qmd'),
   doc = "^#+'[ ]?", inline = '^[{][{](.+)[}][}][ ]*$',
-  comment = c("^[# ]*/[*]", "^.*[*]/ *$"), precious = !knit && is.null(text)
+  comment = c("^[# ]*/[*]", "^.*[*]/ *$"), precious = !knit && is.null(text),
+  engine = NULL, roxygen = FALSE
 ) {
 
   format = match.arg(format)
   x = if (nosrc <- is.null(text)) read_utf8(hair) else split_lines(text)
+  if (is.null(engine)) engine = if (nosrc) spin_engine(file_ext(hair)) else 'r'
   stopifnot(length(comment) == 2L)
   c1 = grep(comment[1], x); c2 = grep(comment[2], x)
-  if (length(c1) != length(c2))
-    stop('comments must be put in pairs of start and end delimiters')
+  check_comments(c1, c2)
   # remove comments
   if (length(c1)) x = x[-unique(unlist(mapply(seq, c1, c2, SIMPLIFY = FALSE)))]
 
@@ -78,12 +96,32 @@ spin = function(
 
   # .Rmd/.qmd need to be treated specially
   is_md = grepl('^[Rq]md$', format)
-  p = if (is_md) .fmt.rmd(x) else .fmt.pat[[tolower(format)]]
+  p = if (is_md) .fmt.rmd(x, engine) else .fmt.pat[[tolower(format)]]
+
+  # a chunk header (fence + options); vectorized over opts as a block may
+  # contain multiple chunk starts
+  chunk_header = function(opts = '') {
+    opts = trimws(opts)
+    paste0(p[1], ifelse(nzchar(opts), paste0(' ', opts), ''), p[2])
+  }
 
   # turn {{expr}} into inline expressions, e.g. `r expr` or \Sexpr{expr}
   if (any(i <- matchable & grepl(inline, x))) x[i] = gsub(inline, p[4], x[i])
 
-  r = rle((matchable & grepl(doc, x)) | i)  # inline expressions are treated as doc instead of code
+  is_doc = matchable & grepl(doc, x)
+  # when roxygen = TRUE, keep roxygen blocks as code (verbatim) instead of turning
+  # them into prose: within a run of consecutive doc lines, if any line carries a
+  # roxygen tag (`#' @tag`), the whole run is treated as code (#2317)
+  if (roxygen && any(is_doc)) {
+    tag = is_doc & grepl("^#+'[ ]?@", x)
+    d = rle(is_doc)
+    end = cumsum(d$lengths); start = end - d$lengths + 1L
+    for (k in which(d$values)) {
+      j = start[k]:end[k]
+      if (any(tag[j])) is_doc[j] = FALSE
+    }
+  }
+  r = rle(is_doc | i)  # inline expressions are treated as doc instead of code
   n = length(r$lengths); txt = vector('list', n); idx = c(0L, cumsum(r$lengths))
 
   for (i in seq_len(n)) {
@@ -103,8 +141,14 @@ spin = function(
       j2 = setdiff(pipe_comment_start(block), j1 + 1)
 
       if (length(j3 <- c(j1, j2))) {
-        block[j1] = paste0(p[1], gsub(rc, '\\3', block[j1]), p[2])
-        block[j2] = paste0(p[1], p[2], '\n', block[j2])
+        # the chunk options/label; the `----` token (from purl(documentation =
+        # 2)) leaves no space before the label (e.g. `## ----label`), unlike the
+        # `#+` token, so trim and re-insert a single space to avoid producing an
+        # invalid header like ```{rlabel} that would be parsed as an engine name
+        # on the next round-trip (#2014)
+        opts = trimws(gsub(rc, '\\3', block[j1]))
+        block[j1] = chunk_header(opts)
+        block[j2] = paste0(chunk_header(), '\n', block[j2])
 
         # close each chunk if there are multiple chunks in this block
         if (any(j3 > 1)) {
@@ -113,7 +157,7 @@ spin = function(
         }
       }
       if (!startsWith(block[1L], p[1L])) {
-        block = c(paste0(p[1L], p[2L]), block)
+        block = c(chunk_header(), block)
       }
       c('', block, p[3L], '')
     }
@@ -152,7 +196,7 @@ spin = function(
 )
 
 # determine how many backticks we need to wrap code blocks and inline code
-.fmt.rmd = function(x) {
+.fmt.rmd = function(x, engine = 'r') {
   x = one_string(x)
   l = attr(gregexpr('`+', x)[[1]], 'match.length')
   l = max(l, 0)
@@ -163,7 +207,13 @@ spin = function(
     i = '`'
     b = '```'
   }
-  c(paste0(b, '{r'), '}', b, paste0(i, 'r \\1 ', i))
+  # the fence takes the chunk engine; inline expressions are always R
+  c(paste0(b, '{', engine), '}', b, paste0(i, 'r \\1 ', i))
+}
+
+# language engine for a script's file extension (default 'r')
+spin_engine = function(ext) {
+  switch(tolower(ext), py = 'python', jl = 'julia', sh = 'bash', 'r')
 }
 
 # find the position of the starting `#|` in a consecutive block of `#|` comments
@@ -209,3 +259,33 @@ spin_child = function(input, format) {
     quiet = TRUE
   ))
 }
+
+# Check that comment delimiters are correctly paired and ordered. c1/c2 are the
+# line numbers of the start (# /*) and end (# */) delimiters, respectively. It is
+# not enough to compare length(c1) and length(c2): the delimiters must also be
+# interleaved correctly (a start must precede its end), otherwise the lines
+# between mis-ordered delimiters would be silently dropped. When any delimiter is
+# unmatched, signal an error reporting the offending line numbers.
+check_comments = function(c1, c2) {
+  # merge and sort delimiters by line number, remembering whether each is a start
+  # (TRUE) or end (FALSE); ties (same line matched by both) resolve start-first
+  i = order(c(c1, c2), c(rep(0, length(c1)), rep(1, length(c2))))
+  lines = c(c1, c2)[i]; starts = c(rep(TRUE, length(c1)), rep(FALSE, length(c2)))[i]
+  notes = character(); open = NA
+  for (j in seq_along(lines)) {
+    if (starts[j]) {
+      # a new start before the previous one was closed: previous start is unmatched
+      if (!is.na(open)) notes = c(notes, sprintf('  * started on line %d; no end delimiter', open))
+      open = lines[j]
+    } else {
+      if (is.na(open)) {
+        notes = c(notes, sprintf('  * no starting delimiter; ended on line %d', lines[j]))
+      } else open = NA  # matched a start with this end
+    }
+  }
+  if (!is.na(open)) notes = c(notes, sprintf('  * started on line %d; no end delimiter', open))
+  if (length(notes)) stop2(one_string(c(
+    'comments must be put in pairs of start and end delimiters.', notes
+  )))
+}
+

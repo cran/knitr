@@ -91,3 +91,50 @@ assert("fig.note produces \\figurenote{} inside the figure environment", {
   # an empty/NA note adds nothing
   (!grepl('figurenote', hook_plot_tex('foo.pdf', note_opts(NA)), fixed = TRUE))
 })
+
+assert("fig.topcaption places \\caption before the image in LaTeX output (#1990)", {
+  cap_opts = function(top) opts_chunk$merge(list(
+    label = 'l', fig.cap = 'Cap', fig.show = 'asis', fig.topcaption = top
+  ))
+
+  # default: \caption comes after \includegraphics (bottom caption)
+  res = hook_plot_tex('foo.pdf', cap_opts(FALSE))
+  (regexpr('\\includegraphics', res, fixed = TRUE) <
+     regexpr('\\caption', res, fixed = TRUE))
+
+  # fig.topcaption = TRUE: \caption comes before \includegraphics (top caption)
+  res2 = hook_plot_tex('foo.pdf', cap_opts(TRUE))
+  (regexpr('\\caption', res2, fixed = TRUE) <
+     regexpr('\\includegraphics', res2, fixed = TRUE))
+  # the caption is still inside the figure environment and emitted only once
+  (regexpr('\\begin{figure}', res2, fixed = TRUE) <
+     regexpr('\\caption', res2, fixed = TRUE))
+  (length(gregexpr('\\caption', res2, fixed = TRUE)[[1]]) == 1L)
+})
+
+assert("fig.cap.command customizes the caption command (#1872)", {
+  cap_opts = function(...) opts_chunk$merge(list(
+    label = 'l', fig.cap = 'Cap', fig.scap = NA, fig.show = 'asis', ...
+  ))
+
+  # default: \caption
+  (grepl('\\caption{Cap}', hook_plot_tex('foo.pdf', cap_opts()), fixed = TRUE))
+
+  # custom command
+  res = hook_plot_tex('foo.pdf', cap_opts(fig.cap.command = '\\appendcaption'))
+  (grepl('\\appendcaption{Cap}', res, fixed = TRUE))
+  (!grepl('\\caption{Cap}', res, fixed = TRUE))
+})
+
+assert("subfigures are separated by \\\\ (not \\newline) so \\centering works (#1907)", {
+  sub_opts = function(cur) opts_chunk$merge(list(
+    label = 'f', fig.cap = 'C', fig.subcap = c('a', 'b', 'c'), fig.ncol = 1,
+    fig.align = 'center', fig.num = 3L, fig.cur = cur, fig.show = 'asis'
+  ))
+  res = paste(sapply(1:3, function(i) hook_plot_tex(sprintf('f-%d.pdf', i), sub_opts(i))),
+              collapse = '')
+  # \newline left-aligns subfigures inside {\centering ...}; \\ respects it
+  (!grepl('newline', res, fixed = TRUE))
+  (grepl('\\subfloat', res, fixed = TRUE))
+  (grepl('}\\\\', res, fixed = TRUE))
+})

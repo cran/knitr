@@ -34,15 +34,22 @@
 #' @examples # this is what happens for a chunk like this
 #'
 #' # <<foo-bar-plot, dev='pdf', fig.align='right'>>=
-#' hook_plot_tex('foo-bar-plot.pdf', opts_chunk$merge(list(fig.align='right')))
+#' hook_plot_tex(
+#'   "foo-bar-plot.pdf", opts_chunk$merge(list(fig.align = "right"))
+#' )
 #'
 #' # <<bar, dev='tikz'>>=
-#' hook_plot_tex('bar.tikz', opts_chunk$merge(list(dev='tikz')))
+#' hook_plot_tex("bar.tikz", opts_chunk$merge(list(dev = "tikz")))
 #'
 #' # <<foo, dev='pdf', fig.show='animate', interval=.1>>=
 #'
 #' # 5 plots are generated in this chunk
-#' hook_plot_tex('foo5.pdf', opts_chunk$merge(list(fig.show='animate',interval=.1,fig.cur=5, fig.num=5)))
+#' hook_plot_tex(
+#'   "foo5.pdf",
+#'   opts_chunk$merge(list(
+#'     fig.show = "animate", interval = .1, fig.cur = 5, fig.num = 5
+#'   ))
+#' )
 hook_plot_tex = function(x, options) {
   # This function produces the image inclusion code for LaTeX.
   # optionally wrapped in code that resizes it, aligns it, handles it
@@ -88,10 +95,12 @@ hook_plot_tex = function(x, options) {
   fig.ncol = options$fig.ncol %n% fig.num
   if (is.null(fig.sep <- options$fig.sep)) {
     fig.sep = character(fig.num)
-    # add \newline after every fig.ncol figures; if the last figure is not the
-    # last on its row, skip adding \newline (not necessary, but may be harmless)
+    # start a new row after every fig.ncol figures; if the last figure is not the
+    # last on its row, skip the separator (not necessary, but may be harmless).
+    # Use \\ rather than \newline: inside {\centering ...}, \newline does not
+    # respect the alignment (subfigures stay left-aligned), while \\ does (#1907)
     if (fig.ncol < fig.num)
-      fig.sep[seq(fig.ncol, fig.num - (fig.num %% fig.ncol > 0), fig.ncol)] = '\\newline'
+      fig.sep[seq(fig.ncol, fig.num - (fig.num %% fig.ncol > 0), fig.ncol)] = '\\\\'
   }
   sep.cur = NULL
 
@@ -125,11 +134,30 @@ hook_plot_tex = function(x, options) {
   # Wrap in figure environment only if user specifies a caption
   if (length(cap) && !is.na(cap)) {
     lab = paste0(options$fig.lp, options$label)
+    # place the caption at the top of the figure instead of the bottom? (#1990)
+    topcap = isTRUE(options$fig.topcaption)
+    # build the \caption{} string (with optional short caption and label); in
+    # LaTeX the caption position is determined by where \caption appears in the
+    # figure environment, so a top caption is emitted right after \begin{...}
+    caption = function() {
+      if (is.null(scap) && !grepl('[{].*?[:.;].*?[}]', cap)) {
+        scap = strsplit(cap, '[:.;]( |\\\\|$)')[[1L]][1L]
+      }
+      scap = if (is.null(scap) || is.na(scap)) '' else sprintf('[%s]', scap)
+      # caption command; customizable via fig.cap.command, e.g. \appendcaption
+      # for appendix figures (#1872)
+      cmd = options$fig.cap.command %n% '\\caption'
+      if (cap == '') '' else sprintf(
+        '%s%s{%s}%s\n', cmd, escape_percent(scap), escape_percent(cap),
+        create_label(lab, if (mcap) c('-', fig.cur), latex = TRUE)
+      )
+    }
     # If pic is standalone/first in set: open figure environment
     if (plot1) {
       pos = options$fig.pos
       if (pos != '' && !grepl('^[[{]', pos)) pos = sprintf('[%s]', pos)
       fig1 = sprintf('\\begin{%s}%s', options$fig.env, pos)
+      if (topcap) fig1 = paste0(fig1, '\n', caption())
     }
     # Add subfloat code if needed
     if (usesub) {
@@ -146,21 +174,13 @@ hook_plot_tex = function(x, options) {
     }
 
     # If pic is standalone/last in set:
-    # * place caption with label
+    # * place caption with label (unless it was already placed at the top)
     # * close figure environment
     if (plot2) {
-      if (is.null(scap) && !grepl('[{].*?[:.;].*?[}]', cap)) {
-        scap = strsplit(cap, '[:.;]( |\\\\|$)')[[1L]][1L]
-      }
-      scap = if (is.null(scap) || is.na(scap)) '' else sprintf('[%s]', scap)
-      cap = if (cap == '') '' else sprintf(
-        '\\caption%s{%s}%s\n', escape_percent(scap), escape_percent(cap),
-        create_label(lab, if (mcap) c('-', fig.cur), latex = TRUE)
-      )
       note = options$fig.note
       note = if (is.null(note) || is.na(note) || note == '') '' else
         sprintf('%s\\figurenote{%s}\n', define_figurenote(), escape_percent(note))
-      fig2 = sprintf('%s%s\\end{%s}\n', cap, note, options$fig.env)
+      fig2 = sprintf('%s%s\\end{%s}\n', if (topcap) '' else caption(), note, options$fig.env)
     }
   } else if (pandoc_to(c('latex', 'beamer'))) {
     # use alignment environments for R Markdown latex output (\centering won't work)
@@ -282,7 +302,7 @@ escape_percent = function(x) gsub('(?<!\\\\)%', '\\\\%', x, perl = TRUE)
   function(x, options) {
     x = gsub('\n*$', '', x)
     x = escape_latex(x, newlines = TRUE, spaces = TRUE)
-    # babel might have problems with "; see http://stackoverflow.com/q/18125539/559676
+    # babel might have problems with "; see https://stackoverflow.com/q/18125539/559676
     x = gsub('"', '"{}', x)
     sprintf('\n\n{\\ttfamily\\noindent%s%s%s}', color1, x, color2)
   }

@@ -113,6 +113,21 @@ assert('current_input() returns NULL by default', {
   (suppressWarnings(is.null(current_input(TRUE))))
 })
 
+assert('current_input() reports the original .qmd name under Quarto', {
+  op = opts_knit$get(); oc = knit_concord$get()
+  on.exit({opts_knit$restore(op); knit_concord$restore(oc)}, add = TRUE)
+
+  knit_concord$set(infile = 'doc.rmarkdown')
+  # not under Quarto: the intermediate name is reported as-is
+  (current_input() %==% 'doc.rmarkdown')
+  # under Quarto: the .rmarkdown intermediate maps back to .qmd
+  opts_knit$set(quarto.version = '1.4.0')
+  (current_input() %==% 'doc.qmd')
+  # other extensions are untouched under Quarto
+  knit_concord$set(infile = 'doc.Rmd')
+  (current_input() %==% 'doc.Rmd')
+})
+
 assert('color_def() generates LaTeX code to define a color variable', {
   (color_def(NA) %==% '')
   (color_def('red') %==% '\\definecolor{shadecolor}{rgb}{1, 0, 0}')
@@ -206,6 +221,23 @@ assert('pandoc_to gets the current Pandoc format', {
   (!pandoc_to('pptx'))
   (pandoc_to(c('docx', 'pptx')))
   opts_knit$set(opts)
+})
+
+assert('quarto_profile() reads QUARTO_PROFILE and checks membership', {
+  old = Sys.getenv('QUARTO_PROFILE', unset = NA)
+  on.exit(if (is.na(old)) Sys.unsetenv('QUARTO_PROFILE') else Sys.setenv(QUARTO_PROFILE = old), add = TRUE)
+
+  Sys.unsetenv('QUARTO_PROFILE')
+  (quarto_profile() %==% character())
+  (!quarto_profile('production'))
+
+  # multiple profiles are comma-separated and may carry surrounding spaces
+  Sys.setenv(QUARTO_PROFILE = 'production, fast')
+  (quarto_profile() %==% c('production', 'fast'))
+  (quarto_profile('production'))
+  (quarto_profile('fast'))
+  (!quarto_profile('draft'))
+  (quarto_profile(c('draft', 'fast')))
 })
 
 assert('comment_out() add prefix and newlines if asked', {

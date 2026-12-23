@@ -51,7 +51,8 @@
 #'   moved from \pkg{knitr} to the \pkg{rgl} package (>= v0.95.1247) after
 #'   \pkg{knitr} v1.10.5, and you can `library(rgl)` to get them.
 #' @export
-#' @examples if (require('rgl') && exists('hook_rgl')) knit_hooks$set(rgl = hook_rgl)
+#' @examples if (require("rgl") && exists("hook_rgl"))
+#'   knit_hooks$set(rgl = hook_rgl)
 #' # then in code chunks, use the option rgl=TRUE
 hook_pdfcrop = function(before, ...) {
   # crops plots after a chunk is evaluated and plot files produced
@@ -143,11 +144,16 @@ hook_purl = function(before, options, ...) {
     .knitEnv$tangle.params = NULL
   }
 
-  # `options` contains merged chunk options, but we need to check if
-  # `error=TRUE` in local chunk options, so retrieve options from knit_code
-  error = attr(knit_code$get(options$label), 'chunk_opts')[['error']]
-  code = tangle_mask(options$code, options$eval, error)
+  # `options` contains merged chunk options, but we need the *local* chunk
+  # options to tell whether `error` and `comment` were explicitly set (the
+  # merged `comment` is never NULL because of its global default)
+  block = knit_code$get(options$label)
+  local_opts = attr(block, 'chunk_opts')
+  code = tangle_mask(options$code, options$eval, local_opts[['error']], local_opts[['comment']])
   if (is.character(output)) {
+    # carry the raw `#|` option lines into label_code() so they are preserved in
+    # the tangled script, matching purl()'s output (#2414)
+    options$params.chunk = attr(block, 'chunk_src')
     code = c(
       if (file.exists(output)) read_utf8(output),
       label_code(code, options)
